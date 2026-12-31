@@ -21,6 +21,7 @@ public final class LumiTags extends JavaPlugin {
     public void onEnable() {
         // Save default configuration
         saveDefaultConfig();
+        generatePresetBlacklist();
 
         // Check and hook LuckPerms
         if (!setupLuckPerms()) {
@@ -84,6 +85,11 @@ public final class LumiTags extends JavaPlugin {
      */
     public void reloadPluginConfig() {
         reloadConfig();
+        generatePresetBlacklist();
+    }
+
+    private void generatePresetBlacklist() {
+        if (org.luminaramc.lumitags.text.TagBlacklist.generate(getConfig())) saveConfig();
     }
 
     /**

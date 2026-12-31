@@ -1,6 +1,7 @@
 package org.luminaramc.lumitags.command;
 
 import org.bukkit.Bukkit;
+import org.bukkit.OfflinePlayer;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
@@ -140,9 +141,10 @@ public class LumiTagCommand implements CommandExecutor, TabCompleter {
             return true;
         }
 
-        Player target = Bukkit.getPlayer(args[0]);
+        OfflinePlayer target = Bukkit.getPlayerExact(args[0]);
+        if (target == null) target = Bukkit.getOfflinePlayerIfCached(args[0]);
         if (target == null) {
-            String notFound = plugin.getConfig().getString("messages.player-not-found", "&cPlayer '%player%' is not online.")
+            String notFound = plugin.getConfig().getString("messages.player-not-found", "&cPlayer '%player%' could not be found.")
                     .replace("%player%", args[0]);
             sender.sendMessage(plugin.colorize(notFound));
             return true;
@@ -153,6 +155,8 @@ public class LumiTagCommand implements CommandExecutor, TabCompleter {
             return true;
         }
 
+        // Capture the resolved profile for callbacks, including when the player is offline.
+        final OfflinePlayer resolvedTarget = target;
         // Handle unset for target player
         if (isUnset(args[1])) {
             String type = args.length == 2 ? "prefix" : args[2].toLowerCase(Locale.ROOT);
@@ -160,11 +164,11 @@ public class LumiTagCommand implements CommandExecutor, TabCompleter {
                 sender.sendMessage("Usage: /lumitags <player> unset [prefix|suffix]");
                 return true;
             }
-            plugin.getLuckPermsManager().removeLumiTag(target.getUniqueId(), type, () -> {
+            plugin.getLuckPermsManager().removeLumiTag(resolvedTarget.getUniqueId(), type, () -> {
                 String removedOther = plugin.getConfig().getString("messages.rank-removed-other", "&cRanknick removed for %player%.")
-                        .replace("%player%", target.getName());
+                        .replace("%player%", resolvedTarget.getName());
                 sender.sendMessage(plugin.colorize(removedOther));
-                runConsoleCommands(false, target, "");
+                runConsoleCommands(false, resolvedTarget, "");
             });
             return true;
         }
@@ -176,11 +180,11 @@ public class LumiTagCommand implements CommandExecutor, TabCompleter {
             return true;
         }
         if (rejectBlockedCustomText(sender, rankName)) return true;
-        plugin.getLuckPermsManager().setLumiTag(target.getUniqueId(), rankName, () -> {
+        plugin.getLuckPermsManager().setLumiTag(resolvedTarget.getUniqueId(), rankName, () -> {
             String changedOther = plugin.getConfig().getString("messages.rank-changed-other", "&a%player%'s Rank successfully changed!")
-                    .replace("%player%", target.getName());
+                    .replace("%player%", resolvedTarget.getName());
             sender.sendMessage(plugin.colorize(changedOther));
-            runConsoleCommands(true, target, rankName);
+            runConsoleCommands(true, resolvedTarget, rankName);
         });
 
         return true;
@@ -251,7 +255,7 @@ public class LumiTagCommand implements CommandExecutor, TabCompleter {
 
     private boolean rejectBlockedCustomText(CommandSender sender, String input) {
         if (isPreset(input) || !org.luminaramc.lumitags.text.TagBlacklist.isBlocked(
-                input, plugin.getConfig().getStringList("custom-text-blacklist"))) return false;
+                input, org.luminaramc.lumitags.text.TagBlacklist.configuredWords(plugin.getConfig()))) return false;
         sender.sendMessage(plugin.colorize(plugin.getConfig().getString(
                 "messages.blocked-custom-text", "&cThat tag contains blocked text.")));
         return true;
@@ -311,7 +315,7 @@ public class LumiTagCommand implements CommandExecutor, TabCompleter {
         return sb.toString();
     }
 
-    private void runConsoleCommands(boolean isSet, Player player, String rank) {
+    private void runConsoleCommands(boolean isSet, OfflinePlayer player, String rank) {
         String listKey = isSet ? "commands.on-set" : "commands.on-off";
         List<String> cmdList = plugin.getConfig().getStringList(listKey);
         for (String cmd : cmdList) {

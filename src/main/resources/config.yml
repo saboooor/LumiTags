@@ -24,6 +24,13 @@ permissions:
 # Applies to self/staff set commands and custom text in /lumitags give.
 # Configured presets are exempt. Reload with /lumitags reload after editing.
 custom-text-blacklist: []
+
+# Rebuild and save a separate blacklist from preset IDs and visible prefix/suffix text
+# on startup and /lumitags reload. Includes plain-letter and spacing variants.
+# Set false to use only custom-text-blacklist. Preset selection stays exempt.
+auto-generate-preset-blacklist: true
+# Managed automatically; put manual entries in custom-text-blacklist instead.
+generated-preset-blacklist: []
 # Example: custom-text-blacklist: ["blockedword", "blocked phrase"]
 
 # Console commands to execute when a lumitag action is taken.

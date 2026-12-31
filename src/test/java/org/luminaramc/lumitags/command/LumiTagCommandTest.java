@@ -10,6 +10,44 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class LumiTagCommandTest {
+    @Test void staffCanSetAndUnsetCachedOfflinePlayers() {
+        LumiTags plugin = mock(LumiTags.class);
+        var config = new YamlConfiguration();
+        config.set("commands.on-set", java.util.List.of("changed %player% %rank%"));
+        config.set("commands.on-off", java.util.List.of("removed %player%"));
+        when(plugin.getConfig()).thenReturn(config);
+        var sender = mock(org.bukkit.command.CommandSender.class);
+        when(sender.hasPermission("group.moderator")).thenReturn(true);
+        var target = mock(org.bukkit.OfflinePlayer.class);
+        var uuid = java.util.UUID.randomUUID();
+        when(target.getUniqueId()).thenReturn(uuid);
+        when(target.getName()).thenReturn("Steve");
+        var manager = mock(LuckPermsManager.class);
+        when(plugin.getLuckPermsManager()).thenReturn(manager);
+        doAnswer(call -> { ((Runnable) call.getArgument(2)).run(); return null; })
+                .when(manager).setLumiTag(eq(uuid), anyString(), any());
+        doAnswer(call -> { ((Runnable) call.getArgument(2)).run(); return null; })
+                .when(manager).removeLumiTag(eq(uuid), anyString(), any());
+        try (var bukkit = mockStatic(org.bukkit.Bukkit.class)) {
+            bukkit.when(() -> org.bukkit.Bukkit.getOfflinePlayerIfCached("Steve")).thenReturn(target);
+            var command = new LumiTagCommand(plugin);
+            command.onCommand(sender, null, "lumitags", new String[]{"Steve", "custom"});
+            verify(manager).setLumiTag(eq(uuid), eq("custom"), any());
+            command.onCommand(sender, null, "lumitags", new String[]{"Steve", "unset"});
+            verify(manager).removeLumiTag(eq(uuid), eq("prefix"), any());
+            command.onCommand(sender, null, "lumitags", new String[]{"Steve", "unset", "suffix"});
+            verify(manager).removeLumiTag(eq(uuid), eq("suffix"), any());
+            bukkit.verify(() -> org.bukkit.Bukkit.dispatchCommand(null, "changed Steve custom"));
+            bukkit.verify(() -> org.bukkit.Bukkit.dispatchCommand(null, "removed Steve"), times(2));
+            clearInvocations(manager);
+            command.onCommand(sender, null, "lumitags", new String[]{"Unknown", "custom"});
+            verifyNoInteractions(manager);
+            when(sender.hasPermission("group.moderator")).thenReturn(false);
+            command.onCommand(sender, null, "lumitags", new String[]{"Steve", "custom"});
+            verifyNoInteractions(manager);
+        }
+    }
+
     @Test void presetAccessIsIndependentOfCustomTextAccess() {
         for (boolean presetAccess : new boolean[]{false, true}) {
             LumiTags plugin = mock(LumiTags.class);

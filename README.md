@@ -17,6 +17,14 @@ creating items remains controlled by `lumitags.give`.
 
 ## Custom text blacklist
 
+`auto-generate-preset-blacklist: true` (default) rebuilds and saves
+`generated-preset-blacklist` from existing preset IDs and visible prefix/suffix
+text on startup and `/lumitags reload`. It includes small-cap lettering, plain
+letter equivalents, and spaced/joined variants. Removing a preset removes its
+generated entries on reload. Generated terms use substring matching too, so a
+short preset such as `nd` also blocks longer custom words containing `nd`.
+Set the option to `false` to use only your manual blacklist. Presets remain exempt.
+
 Add terms to `custom-text-blacklist` in `config.yml`, then run `/lumitags reload`:
 
 ```yaml
@@ -81,7 +89,12 @@ Commands:
 Use `/lumitags unset [prefix|suffix]` (default: prefix).
 Removing your own tag requires no custom-tag permission.
 Staff can use `/lumitags <player> unset [prefix|suffix]` with the moderator
-permission.
+permission. Staff set (`/lumitags <player> <text or preset>`) and unset commands
+also accept offline players whose names are cached by the server. Use their exact
+name. Changes are saved through LuckPerms; returned items wait until the next
+join or `/lumitags claim`. Configured console hooks still run immediately with
+the target's name, so hooks that require an online player may not work offline.
+Player-name tab suggestions and `/lumitags give` still use online players.
 
 An item applied with right-click is held while its tag is active. Replacing
 that same tag type, including through a set command, or unsetting it returns
