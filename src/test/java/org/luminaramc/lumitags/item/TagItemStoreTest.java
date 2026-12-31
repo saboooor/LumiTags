@@ -16,6 +16,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 
@@ -36,6 +37,7 @@ class TagItemStoreTest {
         when(server.getItemFactory()).thenReturn(factory);
         when(factory.ensureServerConversions(any(ItemStack.class))).thenAnswer(call -> call.getArgument(0));
         bukkit.when(Bukkit::getServer).thenReturn(server);
+        bukkit.when(Bukkit::getLogger).thenReturn(mock(java.util.logging.Logger.class));
         bukkit.when(Bukkit::getUnsafe).thenReturn(unsafe);
         bukkit.when(Bukkit::getItemFactory).thenReturn(factory);
         when(unsafe.getDataVersion()).thenReturn(3700);
@@ -49,6 +51,15 @@ class TagItemStoreTest {
     YamlConfiguration saved() { return YamlConfiguration.loadConfiguration(file); }
     String active(String type) { return "players." + uuid + ".active." + type; }
     String refunds() { return "players." + uuid + ".refunds"; }
+
+    PlayerInventory onlineInventory() {
+        Player player = mock(Player.class);
+        PlayerInventory inventory = mock(PlayerInventory.class);
+        when(player.getInventory()).thenReturn(inventory);
+        when(inventory.getStorageContents()).thenReturn(new ItemStack[36]);
+        bukkit.when(() -> Bukkit.getPlayer(uuid)).thenReturn(player);
+        return inventory;
+    }
 
     @Test void replacementAndUnsetReturnEachAppliedItemOnceAcrossRestart() throws Exception {
         var store = new TagItemStore(file);
@@ -116,12 +127,8 @@ class TagItemStoreTest {
     @Test void fullInventoryQueuesReturnUntilClaimAndDoesNotDeliverTwice() throws Exception {
         var store = new TagItemStore(file);
         store.refund(uuid, item(Material.PAPER));
-        Player player = mock(Player.class);
-        PlayerInventory inventory = mock(PlayerInventory.class);
-        when(player.getInventory()).thenReturn(inventory);
-        when(inventory.getStorageContents()).thenReturn(new ItemStack[36]);
+        PlayerInventory inventory = onlineInventory();
         when(inventory.addItem(any(ItemStack.class))).thenAnswer(call -> new java.util.HashMap<>(Map.of(0, call.getArgument(0))));
-        bukkit.when(() -> Bukkit.getPlayer(uuid)).thenReturn(player);
         store.deliver(uuid);
         assertEquals(1, saved().getList(refunds()).size());
         when(inventory.addItem(any(ItemStack.class))).thenReturn(new java.util.HashMap<>());
@@ -129,6 +136,90 @@ class TagItemStoreTest {
         store.deliver(uuid);
         assertEquals(0, saved().getList(refunds()).size());
         verify(inventory, times(2)).addItem(any(ItemStack.class));
+    }
+
+    @Test void joiningWithoutReturnsDoesNotWriteOrInspectTheInventory() throws Exception {
+        var store = new TagItemStore(file);
+        var inventory = onlineInventory();
+        store.deliver(uuid);
+        verifyNoInteractions(inventory);
+        assertFalse(file.exists());
+    }
+
+    @Test void interruptedBatchRestoresInventoryAndKeepsBothReturnsForRetry() throws Exception {
+        var store = new TagItemStore(file);
+        store.refund(uuid, item(Material.PAPER));
+        store.refund(uuid, item(Material.NAME_TAG));
+        var inventory = onlineInventory();
+        ItemStack[] contents = new ItemStack[36];
+        contents[0] = item(Material.STONE);
+        when(inventory.getStorageContents()).thenReturn(contents);
+        when(inventory.addItem(any(ItemStack.class))).thenAnswer(call -> {
+            contents[0].setAmount(12);
+            return new HashMap<>();
+        }).thenThrow(new IllegalStateException("inventory unavailable")).thenReturn(new HashMap<>());
+        assertThrows(IOException.class, () -> store.deliver(uuid));
+        var restored = org.mockito.ArgumentCaptor.forClass(ItemStack[].class);
+        verify(inventory).setStorageContents(restored.capture());
+        assertEquals(1, restored.getValue()[0].getAmount());
+        assertEquals(2, saved().getList(refunds()).size());
+        var restarted = new TagItemStore(file);
+        restarted.deliver(uuid);
+        restarted.deliver(uuid);
+        assertTrue(saved().getList(refunds()).isEmpty());
+        verify(inventory, times(4)).addItem(any(ItemStack.class));
+    }
+
+    @Test void failedInventoryDeliveryCannotUndoACommittedReplacement() throws Exception {
+        var store = new TagItemStore(file);
+        store.replace(uuid, "prefix", item(Material.NAME_TAG));
+        var inventory = onlineInventory();
+        when(inventory.addItem(any(ItemStack.class))).thenThrow(new IllegalStateException("inventory unavailable"));
+        assertDoesNotThrow(() -> store.replaceCommand(uuid, "prefix", TagItemStore.CommandKind.CUSTOM));
+        assertFalse(store.hasActiveItem(uuid, "prefix"));
+        assertEquals(TagItemStore.CommandKind.CUSTOM, new TagItemStore(file).commandKind(uuid, "prefix"));
+        assertEquals(1, saved().getList(refunds()).size());
+        verify(inventory).setStorageContents(any(ItemStack[].class));
+    }
+
+    @Test void refundRemainsQueuedExactlyOnceWhenTheInventoryIsUnavailable() throws Exception {
+        var store = new TagItemStore(file);
+        var inventory = onlineInventory();
+        when(inventory.addItem(any(ItemStack.class))).thenThrow(new IllegalStateException("player left"))
+                .thenReturn(new HashMap<>());
+        assertDoesNotThrow(() -> store.refund(uuid, item(Material.PAPER)));
+        assertEquals(1, saved().getList(refunds()).size());
+        var restarted = new TagItemStore(file);
+        restarted.deliver(uuid);
+        restarted.deliver(uuid);
+        verify(inventory, times(2)).addItem(any(ItemStack.class));
+        assertTrue(saved().getList(refunds()).isEmpty());
+    }
+
+    @Test void failedClaimSaveReturnsInventoryAndQueueToTheirPreviousState() throws Exception {
+        var store = new TagItemStore(file);
+        store.refund(uuid, item(Material.PAPER));
+        var inventory = onlineInventory();
+        when(inventory.addItem(any(ItemStack.class))).thenReturn(new HashMap<>());
+        Path temporary = Files.createDirectory(directory.resolve("tag-items.yml.tmp"));
+        assertThrows(IOException.class, () -> store.deliver(uuid));
+        verify(inventory).setStorageContents(any(ItemStack[].class));
+        assertEquals(1, saved().getList(refunds()).size());
+        Files.delete(temporary);
+        store.deliver(uuid);
+        assertTrue(saved().getList(refunds()).isEmpty());
+        verify(inventory, times(2)).addItem(any(ItemStack.class));
+    }
+
+    @Test void invalidStoredItemsAndCommandKindsAreRejectedBeforeTheyCanBeLost() throws Exception {
+        for (String field : java.util.List.of("refunds: [not-an-item]", "refunds: bad-list",
+                "active: bad-section", "active: {prefix: bad-item}",
+                "commands: {suffix: unknown}")) {
+            String invalid = "players:\n  " + uuid + ":\n    " + field + "\n";
+            Files.writeString(file.toPath(), invalid);
+            assertThrows(IllegalStateException.class, () -> new TagItemStore(file), field);
+            assertEquals(invalid, Files.readString(file.toPath()));
+        }
     }
 
     @Test void failedOwnershipSaveRetainsOriginalItemAndDoesNotQueueRefund() throws Exception {

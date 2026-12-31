@@ -118,6 +118,10 @@ explicitly before changing how an older preset looks.
 Ownership and returned items are saved in `tag-items.yml` across restarts.
 If the inventory is full or the player is offline, returns wait in a queue.
 They are delivered on joining or with `/lumitags claim`; no permission is needed.
+If a return is interrupted, LumiTags restores the inventory and keeps the items
+queued for another claim. If the ownership file contains unreadable items or
+invalid selection types, startup stops before writing over those records. Keep
+a backup and repair the affected entry before enabling the plugin again.
 Items applied before ownership tracking was installed cannot be recovered
 because the original consumed item was not recorded. Changes made directly
 in LuckPerms are outside this plugin's item-return lifecycle.
