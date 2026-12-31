@@ -68,6 +68,8 @@ class LuckPermsManagerTest {
         when(suffixBuilder.build()).thenReturn(mock(net.luckperms.api.node.types.SuffixNode.class));
         suffixNodes.when(() -> net.luckperms.api.node.types.SuffixNode.builder(anyString(), anyInt())).thenReturn(suffixBuilder);
         manager = new LuckPermsManager(plugin);
+        when(plugin.getLuckPermsManager()).thenReturn(manager);
+        doCallRealMethod().when(plugin).onDisable();
     }
 
     @AfterEach void close() { suffixNodes.close(); prefixNodes.close(); bukkit.close(); }
@@ -381,6 +383,55 @@ class LuckPermsManagerTest {
         change.join();
         verify(store).replaceCommand(uuid, "suffix", TagItemStore.CommandKind.CUSTOM);
         assertTrue(tasks.isEmpty());
+    }
+
+    @Test void disableReleasesReservationAndDiscardsQueuedLoadCallback() {
+        var tasks = new java.util.ArrayDeque<Runnable>();
+        var scheduler = Bukkit.getScheduler();
+        doAnswer(call -> {
+            tasks.add(call.getArgument(1));
+            return null;
+        }).when(scheduler).runTask(eq(plugin), any(Runnable.class));
+        var applying = manager.applyItem(uuid, false, "new", new ItemStack(Material.NAME_TAG));
+        assertFalse(applying.isDone());
+        plugin.onDisable();
+        assertTrue(applying.isCompletedExceptionally());
+        tasks.remove().run();
+        verify(users, never()).saveUser(any());
+        verifyNoInteractions(store);
+        assertTrue(manager.setFormattedLumiTag(uuid, "late").isCompletedExceptionally());
+    }
+
+    @Test void disableRestoresOriginalTagAndOrdersTheRestoreAfterThePendingSave() {
+        Node old = oldPrefix();
+        when(user.data().toCollection()).thenReturn(List.of(old));
+        var save = new CompletableFuture<Void>();
+        when(users.saveUser(user)).thenReturn(save, CompletableFuture.completedFuture(null));
+        var applying = manager.applyItem(uuid, false, "new", new ItemStack(Material.PAPER));
+        plugin.onDisable();
+        plugin.onDisable();
+        assertTrue(applying.isCompletedExceptionally());
+        verify(user.data()).add(old);
+        verify(users).saveUser(user);
+        clearInvocations(Bukkit.getScheduler());
+        save.complete(null);
+        verify(users, times(2)).saveUser(user);
+        verifyNoInteractions(store, Bukkit.getScheduler());
+    }
+
+    @Test void disableWhileRollingBackDoesNotRestoreTwice() {
+        Node old = oldPrefix();
+        when(user.data().toCollection()).thenReturn(List.of(old));
+        var rollback = new CompletableFuture<Void>();
+        when(users.saveUser(user)).thenReturn(CompletableFuture.failedFuture(new IOException("disk unavailable")), rollback);
+        var applying = manager.applyItem(uuid, false, "new", new ItemStack(Material.PAPER));
+        assertFalse(applying.isDone());
+        plugin.onDisable();
+        assertTrue(applying.isCompletedExceptionally());
+        rollback.complete(null);
+        verify(user.data()).add(old);
+        verify(users, times(2)).saveUser(user);
+        verifyNoInteractions(store);
     }
 }
 

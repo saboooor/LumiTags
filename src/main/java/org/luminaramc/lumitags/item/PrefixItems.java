@@ -57,7 +57,7 @@ public final class PrefixItems implements Listener {
     @EventHandler
     public void onEntityInteract(org.bukkit.event.player.PlayerInteractEntityEvent event) {
         ItemStack item = event.getPlayer().getInventory().getItem(event.getHand());
-        if (item.hasItemMeta() && item.getItemMeta().getPersistentDataContainer().has(prefixKey, PersistentDataType.STRING)) {
+        if (item != null && item.hasItemMeta() && item.getItemMeta().getPersistentDataContainer().has(prefixKey, PersistentDataType.STRING)) {
             event.setCancelled(true);
             event.getPlayer().sendMessage("Right-click the air or a block to apply this tag.");
         }
@@ -82,32 +82,46 @@ public final class PrefixItems implements Listener {
         String type = suffix ? "suffix" : "prefix";
         event.setCancelled(true);
         var player = event.getPlayer();
-        if (!pending.add(player.getUniqueId())) return;
-        ItemStack consumed = item.clone();
+        var uuid = player.getUniqueId();
+        var inventory = player.getInventory();
+        var held = inventory.getItem(event.getHand());
+        // A previous listener may have moved the clicked stack or replaced it in this hand.
+        if (held == null || held.getAmount() < 1 || !held.isSimilar(item) || pending.contains(uuid)) return;
+        ItemStack consumed = held.clone();
         consumed.setAmount(1);
-        // Reserve the item before the asynchronous save to prevent repeated redemption.
-        item.setAmount(item.getAmount() - 1);
-        player.getInventory().setItem(event.getHand(), item);
-        var save = plugin.getLuckPermsManager().applyItem(player.getUniqueId(), suffix, prefix, consumed);
-        save.whenComplete((ignored, error) ->
-                plugin.getServer().getScheduler().runTask(plugin, () -> {
-                    pending.remove(player.getUniqueId());
-                    if (error != null) {
-                        try { plugin.getTagItemStore().refund(player.getUniqueId(), consumed); }
-                        catch (java.io.IOException refundError) {
-                            player.getInventory().addItem(consumed).values().forEach(leftover ->
-                                    player.getWorld().dropItemNaturally(player.getLocation(), leftover));
-                            plugin.getLogger().log(java.util.logging.Level.SEVERE, "Could not persist returned item", refundError);
-                        }
-                        player.sendMessage("Could not apply your " + type + ". Your item has been returned.");
-                        plugin.getLogger().log(java.util.logging.Level.SEVERE, "Failed to apply " + type + " for " + player.getUniqueId(), error);
-                        return;
-                    }
-                    player.sendMessage("Your " + type + " has been applied.");
-                    for (String command : plugin.getConfig().getStringList("commands.on-set")) {
-                        plugin.getServer().dispatchCommand(plugin.getServer().getConsoleSender(),
-                                command.replace("%player%", player.getName()).replace("%rank%", prefix));
-                    }
-                }));
+        ItemStack remaining = null;
+        if (held.getAmount() > 1) {
+            remaining = held.clone();
+            remaining.setAmount(held.getAmount() - 1);
+        }
+        inventory.setItem(event.getHand(), remaining);
+        pending.add(uuid);
+        var save = plugin.getLuckPermsManager().applyItem(uuid, suffix, prefix, consumed);
+        // LuckPermsManager completes on the server thread, including on disable. Scheduling
+        // another tick here would lose the refund when Bukkit cancels this plugin's tasks.
+        save.whenComplete((ignored, error) -> {
+            pending.remove(uuid);
+            var recipient = plugin.getServer().getPlayer(uuid);
+            if (error != null) {
+                try { plugin.getTagItemStore().refund(uuid, consumed); }
+                catch (java.io.IOException refundError) {
+                    var owner = recipient == null ? player : recipient;
+                    owner.getInventory().addItem(consumed).values().forEach(leftover ->
+                            owner.getWorld().dropItemNaturally(owner.getLocation(), leftover));
+                    plugin.getLogger().log(java.util.logging.Level.SEVERE, "Could not persist returned item", refundError);
+                }
+                if (recipient != null) recipient.sendMessage("Could not apply your " + type + ". Your item has been returned.");
+                if (!(error instanceof java.util.concurrent.CancellationException)) {
+                    plugin.getLogger().log(java.util.logging.Level.SEVERE, "Failed to apply " + type + " for " + uuid, error);
+                }
+                return;
+            }
+            if (recipient != null) recipient.sendMessage("Your " + type + " has been applied.");
+            String name = recipient == null ? player.getName() : recipient.getName();
+            for (String command : plugin.getConfig().getStringList("commands.on-set")) {
+                plugin.getServer().dispatchCommand(plugin.getServer().getConsoleSender(),
+                        command.replace("%player%", name).replace("%rank%", prefix));
+            }
+        });
     }
 }

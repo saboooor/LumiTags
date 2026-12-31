@@ -60,6 +60,7 @@ public final class LumiTags extends JavaPlugin {
 
     @Override
     public void onDisable() {
+        if (getLuckPermsManager() != null) getLuckPermsManager().shutdown();
         getLogger().info("LumiTags plugin disabled.");
     }
 

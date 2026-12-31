@@ -75,6 +75,13 @@ restarts and configuration changes. A failed LuckPerms save returns the item;
 repeated clicks while a save is pending are ignored. A full recipient inventory
 rejects the give command.
 
+Changing a tag weight while an edit is loading or saving cancels that edit.
+On plugin shutdown, unfinished redemptions return their item immediately or
+queue it for the next claim. LumiTags restores the original LuckPerms nodes
+and requests a save after any outstanding write. This last save needs
+LuckPerms to remain available. Check the server log if shutdown interrupted
+a database operation. Existing tags at other weights are not migrated.
+
 Copy `examples/FancyCrate.yml` into your CrazyCrates crates directory to use the
 prototype with actual prefix item rewards. Its duplicate prize number is fixed.
 For other crates, use a prize command such as:

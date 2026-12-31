@@ -17,6 +17,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BiConsumer;
 import java.util.function.Predicate;
@@ -24,13 +25,20 @@ import java.util.function.Predicate;
 public class LuckPermsManager {
     private final LumiTags plugin;
     private final Map<UUID, Change> pending = new HashMap<>();
+    private volatile boolean stopping;
 
     public LuckPermsManager(LumiTags plugin) { this.plugin = plugin; }
+
+    /** Server tasks may already be cancelled when the plugin stops. Release item reservations now. */
+    public void shutdown() {
+        stopping = true;
+        for (Change change : List.copyOf(pending.values())) change.cancel();
+    }
 
     /** Runs on the server thread, after Bukkit has refreshed effective permissions. */
     public void enforceCustomTagPermission(Player player) {
         UUID uuid = player.getUniqueId();
-        if (!player.isOnline() || pending.containsKey(uuid)) return;
+        if (stopping || !player.isOnline() || pending.containsKey(uuid)) return;
         boolean custom = player.hasPermission(plugin.getConfig().getString("permissions.use", "lumitags.use"));
         boolean presets = player.hasPermission(plugin.getConfig().getString("permissions.presets", "lumitags.presets"));
         if (custom && presets) return;
@@ -100,7 +108,7 @@ public class LuckPermsManager {
         save.whenComplete((ignored, error) -> {
             if (error == null) {
                 if (onSuccess != null) onSuccess.run();
-            } else {
+            } else if (!stopping) {
                 plugin.getLogger().log(java.util.logging.Level.SEVERE, "Could not change LumiTag for " + uuid, error);
                 var player = Bukkit.getPlayer(uuid);
                 if (player != null) player.sendMessage("Could not change your tag. Please try again.");
@@ -110,6 +118,7 @@ public class LuckPermsManager {
 
     /** All entry points run on the server thread; the lock covers commands and items alike. */
     private CompletableFuture<Void> change(UUID uuid, boolean suffix, String text, ItemStack sourceItem, CommandKind kind) {
+        if (stopping) return CompletableFuture.failedFuture(new CancellationException("LumiTags disabled"));
         if (pending.containsKey(uuid)) {
             return CompletableFuture.failedFuture(new IllegalStateException("A tag change is already pending"));
         }
@@ -137,6 +146,8 @@ public class LuckPermsManager {
         final CompletableFuture<Void> result = new CompletableFuture<>();
         User user;
         List<Node> previous;
+        CompletableFuture<Void> write;
+        boolean restoring;
 
         Change(UUID uuid, boolean suffix, String text, ItemStack source, CommandKind kind) {
             this.uuid = uuid;
@@ -175,7 +186,8 @@ public class LuckPermsManager {
                 if (replacement != null && !user.data().add(replacement).wasSuccessful()) {
                     throw new IllegalStateException("LuckPerms rejected the new tag");
                 }
-                onServer(users.saveUser(user), this::commit);
+                write = users.saveUser(user);
+                onServer(write, this::commit);
             } catch (RuntimeException failure) {
                 rollback(failure);
             }
@@ -208,16 +220,45 @@ public class LuckPermsManager {
                 return;
             }
             try {
-                user.data().clear(matches);
-                for (Node node : previous) {
-                    if (!user.data().add(node).wasSuccessful()) {
-                        throw new IllegalStateException("LuckPerms rejected the original tag");
-                    }
-                }
-                onServer(users.saveUser(user), (ignored, error) -> finishRollback(failure, error));
+                restoreNodes();
+                write = users.saveUser(user);
+                restoring = true;
+                onServer(write, (ignored, error) -> finishRollback(failure, error));
             } catch (RuntimeException error) {
                 finishRollback(failure, error);
             }
+        }
+
+        void restoreNodes() {
+            user.data().clear(matches);
+            for (Node node : previous) {
+                if (!user.data().add(node).wasSuccessful()) {
+                    throw new IllegalStateException("LuckPerms rejected the original tag");
+                }
+            }
+        }
+
+        void cancel() {
+            var logger = plugin.getLogger();
+            var reason = new CancellationException("LumiTags disabled");
+            if (previous != null) {
+                // The first save may still be writing. Restore the live user immediately,
+                // then persist in order without blocking shutdown or scheduling Bukkit work.
+                try {
+                    if (!restoring) {
+                        restoreNodes();
+                        write = write == null ? users.saveUser(user)
+                                : write.handle((ignored, error) -> null).thenCompose(ignored -> users.saveUser(user));
+                    }
+                    write.whenComplete((ignored, error) -> {
+                        if (error != null) logger.log(java.util.logging.Level.SEVERE, "Could not restore tag for " + uuid, error);
+                    });
+                } catch (RuntimeException error) {
+                    logger.log(java.util.logging.Level.SEVERE, "Could not restore tag for " + uuid, error);
+                    reason.addSuppressed(error);
+                }
+            }
+            finish(reason);
         }
 
         void finishRollback(Throwable failure, Throwable rollbackError) {
@@ -233,8 +274,12 @@ public class LuckPermsManager {
 
         <T> void onServer(CompletableFuture<T> future, BiConsumer<T, Throwable> callback) {
             future.whenComplete((value, error) -> {
-                if (Bukkit.isPrimaryThread()) callback.accept(value, error);
-                else Bukkit.getScheduler().runTask(plugin, () -> callback.accept(value, error));
+                if (stopping) return;
+                Runnable task = () -> {
+                    if (!stopping && !result.isDone()) callback.accept(value, error);
+                };
+                if (Bukkit.isPrimaryThread()) task.run();
+                else Bukkit.getScheduler().runTask(plugin, task);
             });
         }
     }
