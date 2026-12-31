@@ -37,7 +37,11 @@ Matching ignores case and strips MiniMessage tags, legacy `&`/`§` color and
 formatting codes (including hex colors), and invisible format characters.
 For example, `blockedword` also blocks `blocked&cword` and
 `blocked<red>word</red>`. Terms match anywhere inside the text, including longer
-words. Blank entries are ignored. Unicode compatibility forms are normalized.
+words. Blank entries are ignored. Unicode compatibility forms are normalized,
+and mixed small-cap and regular letters match their plain equivalents. Literal
+angle brackets do not hide visible words. Case transformations are independent
+of the server's language settings. Item labels containing legacy `§` formatting
+use the legacy renderer, so a literal `<` in custom text is safe.
 The blacklist applies to custom text in self/staff set commands and item creation
 with `/lumitags give`, including commands from operators and console. Configured
 presets are exempt; existing items and tags are unaffected.

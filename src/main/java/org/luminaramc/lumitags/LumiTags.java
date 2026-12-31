@@ -8,6 +8,7 @@ import org.bukkit.plugin.java.JavaPlugin;
 import org.luminaramc.lumitags.command.LumiTagCommand;
 import org.luminaramc.lumitags.manager.LuckPermsManager;
 
+import java.util.Locale;
 import java.util.logging.Level;
 
 public final class LumiTags extends JavaPlugin {
@@ -116,12 +117,12 @@ public final class LumiTags extends JavaPlugin {
 
         // Apply transformations that are set by default, for example: bold and smallcaps
         for (String transformation : getConfig().getStringList("transformations")) {
-            switch (transformation.toLowerCase()) {
+            switch (transformation.toLowerCase(Locale.ROOT)) {
                 case "uppercase":
-                    transformedRankName = transformedRankName.toUpperCase();
+                    transformedRankName = transformedRankName.toUpperCase(Locale.ROOT);
                     break;
                 case "lowercase":
-                    transformedRankName = transformedRankName.toLowerCase();
+                    transformedRankName = transformedRankName.toLowerCase(Locale.ROOT);
                     break;
                 case "capitalize":
                     transformedRankName = capitalize(transformedRankName);
@@ -185,7 +186,8 @@ public final class LumiTags extends JavaPlugin {
         if (transformedRankName.isEmpty()) {
             return transformedRankName;
         }
-        return transformedRankName.substring(0, 1).toUpperCase() + transformedRankName.substring(1);
+        int first = transformedRankName.offsetByCodePoints(0, 1);
+        return transformedRankName.substring(0, first).toUpperCase(Locale.ROOT) + transformedRankName.substring(first);
     }
 
     public org.luminaramc.lumitags.item.TagItemStore getTagItemStore() { return tagItemStore; }

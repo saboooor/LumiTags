@@ -128,4 +128,18 @@ class PrefixItemsTest {
         verify(plugin.getServer()).dispatchCommand(null, "changed Steve Wave");
         verifyNoInteractions(store, scheduler);
     }
+
+    @Test void customTagContainingAnAngleBracketStillDisplaysLegacyFormatting() {
+        var config = new org.bukkit.configuration.file.YamlConfiguration();
+        when(plugin.getConfig()).thenReturn(config);
+        when(plugin.applyTransformations("A < B")).thenReturn("§lᴀ < ʙ");
+        when(plugin.colorize(anyString())).thenAnswer(call -> call.getArgument(0));
+        var meta = mock(ItemMeta.class, RETURNS_DEEP_STUBS);
+        try (var ignored = mockConstruction(ItemStack.class, (item, context) -> when(item.getItemMeta()).thenReturn(meta))) {
+            items.create("A < B");
+            verify(meta).displayName(net.kyori.adventure.text.Component.text("ᴀ < ʙ")
+                    .decorate(net.kyori.adventure.text.format.TextDecoration.BOLD));
+            verify(meta.getPersistentDataContainer()).set(new NamespacedKey(plugin, "prefix"), PersistentDataType.STRING, "§lᴀ < ʙ");
+        }
+    }
 }

@@ -41,4 +41,11 @@ class TagBlacklistTest {
         assertFalse(TagBlacklist.isBlocked("anything", List.of()));
         assertTrue(TagBlacklist.isBlocked("blocked <red>phrase", List.of("blocked phrase")));
     }
+
+    @Test void literalBracketsAndMixedSmallCapsCannotHideVisibleBlockedText() {
+        assertTrue(TagBlacklist.isBlocked("<blockedword>", List.of("blockedword")));
+        assertTrue(TagBlacklist.isBlocked("a < blockedword > b", List.of("blockedword")));
+        assertTrue(TagBlacklist.isBlocked("coꜰꜰee", List.of("coffee")));
+        assertFalse(TagBlacklist.isBlocked("left < right > end", List.of("left  end")));
+    }
 }

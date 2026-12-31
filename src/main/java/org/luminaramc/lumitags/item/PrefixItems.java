@@ -34,8 +34,9 @@ public final class PrefixItems implements Listener {
         var preset = TagPreset.find(plugin.getConfig(), input);
         String type = preset != null && preset.suffix() ? "suffix" : "prefix";
         String formatted = preset != null ? preset.text() : plugin.applyTransformations(input);
-        // Legacy text is kept for existing custom prefixes; presets use MiniMessage.
-        Component display = preset != null || formatted.contains("<")
+        // The default bold transformation adds a legacy code. A literal '<' in that
+        // text must not send it to the MiniMessage parser, which rejects legacy codes.
+        Component display = !formatted.contains("§") && (preset != null || formatted.contains("<"))
                 ? miniMessage.deserialize(formatted) : legacy.deserialize(plugin.colorize(formatted));
         Material material = preset == null ? Material.NAME_TAG : Material.matchMaterial(preset.material());
         ItemStack item = new ItemStack(material == null || !material.isItem() || material.isAir() ? Material.NAME_TAG : material);
