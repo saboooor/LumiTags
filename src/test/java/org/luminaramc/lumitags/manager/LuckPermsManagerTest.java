@@ -84,6 +84,77 @@ class LuckPermsManagerTest {
         return player;
     }
 
+    @Test void presetPermissionAloneKeepsLegacyPresetPrefixesAndSuffixes() {
+        Player player = onlinePlayer();
+        when(player.hasPermission("lumitags.presets")).thenReturn(true);
+        plugin.getConfig().set("presets.coffee.prefix", "<gold>Coffee");
+        plugin.getConfig().set("presets.wave.suffix", "Wave");
+        PrefixNode coffee = oldPrefix();
+        when(coffee.getMetaValue()).thenReturn("<gold>Coffee");
+        var wave = mock(net.luckperms.api.node.types.SuffixNode.class);
+        when(wave.getPriority()).thenReturn(500);
+        when(wave.getType()).thenReturn(net.luckperms.api.node.NodeType.SUFFIX);
+        when(wave.getMetaValue()).thenReturn("Wave");
+        when(user.data().toCollection()).thenReturn(List.of(coffee, wave));
+        manager.enforceCustomTagPermission(player);
+        verify(users, never()).saveUser(any());
+    }
+
+    @Test void customPermissionDoesNotRetainARevokedPreset() throws Exception {
+        Player player = onlinePlayer();
+        when(player.hasPermission("lumitags.use")).thenReturn(true);
+        plugin.getConfig().set("presets.coffee.prefix", "<gold>Coffee");
+        PrefixNode coffee = oldPrefix();
+        when(coffee.getMetaValue()).thenReturn("<gold>Coffee");
+        when(user.data().toCollection()).thenReturn(List.of(coffee));
+        manager.enforceCustomTagPermission(player);
+        verify(users).saveUser(user);
+        verify(store).replace(uuid, "prefix", null);
+    }
+
+    @Test void offlineSelectionUsesReloadedPresetPermissionEvenAfterAFormattingChange(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) {
+        when(plugin.getDataFolder()).thenReturn(directory.toFile());
+        doReturn(new TagItemStore(plugin)).when(plugin).getTagItemStore();
+        plugin.getConfig().set("presets.coffee.prefix", "<gold>Coffee");
+        manager.setLumiTag(uuid, "CoFfEe", null);
+        verify(users).saveUser(user);
+        clearInvocations(users);
+        // Simulate a restart and an edited configuration before the recipient logs in.
+        doReturn(new TagItemStore(plugin)).when(plugin).getTagItemStore();
+        plugin.getConfig().set("presets.coffee.prefix", "<white>Coffee");
+        plugin.getConfig().set("permissions.presets", "server.reward");
+        Player player = onlinePlayer();
+        when(player.hasPermission("server.reward")).thenReturn(true);
+        PrefixNode coffee = oldPrefix();
+        when(coffee.getMetaValue()).thenReturn("<gold>Coffee");
+        when(user.data().toCollection()).thenReturn(List.of(coffee));
+        manager.enforceCustomTagPermission(player);
+        verify(users, never()).saveUser(any());
+        when(player.hasPermission("server.reward")).thenReturn(false);
+        when(player.hasPermission("lumitags.use")).thenReturn(true);
+        manager.enforceCustomTagPermission(player);
+        verify(users).saveUser(user);
+    }
+
+    @Test void aNewPresetWithMatchingTextCannotTurnACustomTagIntoAReward(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) {
+        when(plugin.getDataFolder()).thenReturn(directory.toFile());
+        doReturn(new TagItemStore(plugin)).when(plugin).getTagItemStore();
+        when(plugin.applyTransformations("Coffee")).thenReturn("Coffee");
+        manager.setLumiTag(uuid, "Coffee", null);
+        clearInvocations(users);
+        doReturn(new TagItemStore(plugin)).when(plugin).getTagItemStore();
+        plugin.getConfig().set("presets.drink.prefix", "Coffee");
+        Player player = onlinePlayer();
+        when(player.hasPermission("lumitags.presets")).thenReturn(true);
+        PrefixNode coffee = oldPrefix();
+        when(coffee.getMetaValue()).thenReturn("Coffee");
+        when(user.data().toCollection()).thenReturn(List.of(coffee));
+        manager.enforceCustomTagPermission(player);
+        verify(users).saveUser(user);
+    }
+
     @Test void revokedPermissionRemovesExistingCustomTag() throws Exception {
         Player player = onlinePlayer();
         PrefixNode prefix = oldPrefix();
@@ -102,7 +173,7 @@ class LuckPermsManagerTest {
         when(user.data().toCollection()).thenReturn(List.of(prefix));
         manager.enforceCustomTagPermission(player);
         verify(users, never()).saveUser(any());
-        verifyNoInteractions(store);
+        verify(store).commandKind(uuid, "prefix");
     }
 
     @Test void itemPrefixSurvivesWhileCustomSuffixIsRemoved() throws Exception {
@@ -177,7 +248,7 @@ class LuckPermsManagerTest {
         assertEquals(1, returned.getValue().getAmount());
         assertEquals(3, item.getAmount());
         manager.setFormattedLumiTag(uuid, "custom").join();
-        verify(store).replace(uuid, "prefix", null);
+        verify(store).replaceCommand(uuid, "prefix", TagItemStore.CommandKind.CUSTOM);
     }
 
     @Test void failedLuckPermsSaveDoesNotChangeOwnershipAndReleasesLock() {
@@ -190,7 +261,7 @@ class LuckPermsManagerTest {
         verifyNoInteractions(store);
         verify(user.data()).add(old);
         manager.setFormattedSuffix(uuid, "wave").join();
-        assertDoesNotThrow(() -> verify(store).replace(uuid, "suffix", null));
+        assertDoesNotThrow(() -> verify(store).replaceCommand(uuid, "suffix", TagItemStore.CommandKind.CUSTOM));
     }
 
     @Test void failedOwnershipSaveRollsBackLuckPerms() throws Exception {

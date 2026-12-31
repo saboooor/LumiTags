@@ -18,6 +18,8 @@ import java.util.UUID;
 
 /** Accessed only on the server thread. Stores exact items, independently for each tag type. */
 public final class TagItemStore implements Listener {
+    public enum CommandKind { CUSTOM, PRESET }
+
     private final File file;
     private final YamlConfiguration data;
 
@@ -35,18 +37,34 @@ public final class TagItemStore implements Listener {
     }
 
     private String active(UUID uuid, String type) { return "players." + uuid + ".active." + type; }
+    private String command(UUID uuid, String type) { return "players." + uuid + ".commands." + type; }
     private String refunds(UUID uuid) { return "players." + uuid + ".refunds"; }
 
     public boolean hasActiveItem(UUID uuid, String type) {
         return data.getItemStack(active(uuid, type)) != null;
     }
 
+    /** Older saves did not record which permission authorized a command selection. */
+    public CommandKind commandKind(UUID uuid, String type) {
+        String kind = data.getString(command(uuid, type));
+        return kind == null ? null : CommandKind.valueOf(kind);
+    }
+
+    public void replaceCommand(UUID uuid, String type, CommandKind kind) throws IOException {
+        replace(uuid, type, null, kind);
+    }
+
     public void replace(UUID uuid, String type, ItemStack replacement) throws IOException {
+        replace(uuid, type, replacement, null);
+    }
+
+    private void replace(UUID uuid, String type, ItemStack replacement, CommandKind kind) throws IOException {
         String snapshot = data.saveToString();
         ItemStack previous = data.getItemStack(active(uuid, type));
         List<ItemStack> queue = queue(uuid);
         if (previous != null) queue.add(previous.clone());
         data.set(active(uuid, type), replacement == null ? null : replacement.clone());
+        data.set(command(uuid, type), kind == null ? null : kind.name());
         data.set(refunds(uuid), queue);
         try {
             save();

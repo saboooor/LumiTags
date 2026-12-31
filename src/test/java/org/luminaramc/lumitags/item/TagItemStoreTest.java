@@ -85,6 +85,34 @@ class TagItemStoreTest {
         assertEquals(1, saved().getList(refunds()).size());
     }
 
+    @Test void commandOriginsSurviveRestartAndClearIndependentlyOnRedemptionOrUnset() throws Exception {
+        var store = new TagItemStore(file);
+        store.replace(uuid, "prefix", item(Material.PAPER));
+        store.replaceCommand(uuid, "prefix", TagItemStore.CommandKind.CUSTOM);
+        store.replaceCommand(uuid, "suffix", TagItemStore.CommandKind.PRESET);
+        store = new TagItemStore(file);
+        assertEquals(TagItemStore.CommandKind.CUSTOM, store.commandKind(uuid, "prefix"));
+        assertEquals(TagItemStore.CommandKind.PRESET, store.commandKind(uuid, "suffix"));
+        assertEquals(1, saved().getList(refunds()).size());
+        store.replace(uuid, "prefix", item(Material.NAME_TAG));
+        assertNull(store.commandKind(uuid, "prefix"));
+        assertEquals(TagItemStore.CommandKind.PRESET, store.commandKind(uuid, "suffix"));
+        store.replace(uuid, "suffix", null);
+        store = new TagItemStore(file);
+        assertNull(store.commandKind(uuid, "suffix"));
+        assertTrue(store.hasActiveItem(uuid, "prefix"));
+        assertEquals(1, saved().getList(refunds()).size());
+    }
+
+    @Test void failedWriteRestoresThePreviousCommandOriginInMemoryAndOnDisk() throws Exception {
+        var store = new TagItemStore(file);
+        store.replaceCommand(uuid, "prefix", TagItemStore.CommandKind.PRESET);
+        Files.createDirectory(directory.resolve("tag-items.yml.tmp"));
+        assertThrows(IOException.class, () -> store.replaceCommand(uuid, "prefix", TagItemStore.CommandKind.CUSTOM));
+        assertEquals(TagItemStore.CommandKind.PRESET, store.commandKind(uuid, "prefix"));
+        assertEquals(TagItemStore.CommandKind.PRESET, new TagItemStore(file).commandKind(uuid, "prefix"));
+    }
+
     @Test void fullInventoryQueuesReturnUntilClaimAndDoesNotDeliverTwice() throws Exception {
         var store = new TagItemStore(file);
         store.refund(uuid, item(Material.PAPER));

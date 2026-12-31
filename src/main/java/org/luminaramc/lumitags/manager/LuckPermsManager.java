@@ -2,12 +2,14 @@ package org.luminaramc.lumitags.manager;
 
 import net.luckperms.api.node.Node;
 import net.luckperms.api.node.NodeType;
+import net.luckperms.api.node.types.ChatMetaNode;
 import net.luckperms.api.node.types.PrefixNode;
 import net.luckperms.api.node.types.SuffixNode;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.luminaramc.lumitags.LumiTags;
+import org.luminaramc.lumitags.item.TagItemStore.CommandKind;
 
 import java.util.HashSet;
 import java.util.Set;
@@ -24,18 +26,31 @@ public class LuckPermsManager {
     /** Runs on the server thread, after Bukkit has refreshed effective permissions. */
     public void enforceCustomTagPermission(Player player) {
         UUID uuid = player.getUniqueId();
-        if (!player.isOnline() || pending.contains(uuid)
-                || player.hasPermission(plugin.getConfig().getString("permissions.use", "lumitags.use"))) return;
+        if (!player.isOnline() || pending.contains(uuid)) return;
+        boolean custom = player.hasPermission(plugin.getConfig().getString("permissions.use", "lumitags.use"));
+        boolean presets = player.hasPermission(plugin.getConfig().getString("permissions.presets", "lumitags.presets"));
+        if (custom && presets) return;
         var user = plugin.getLuckPerms().getUserManager().getUser(uuid);
         if (user == null) return; // LuckPerms may still be loading a joining player.
+        var nodes = user.data().toCollection();
         for (boolean suffix : new boolean[] {false, true}) {
             String type = suffix ? "suffix" : "prefix";
+            var selected = nodes.stream().filter(tagNodes(suffix)).toList();
+            if (selected.isEmpty()) continue;
             if (plugin.getTagItemStore().hasActiveItem(uuid, type)) continue;
-            if (user.data().toCollection().stream().noneMatch(tagNodes(suffix))) continue;
+            CommandKind kind = plugin.getTagItemStore().commandKind(uuid, type);
+            boolean preset = kind == CommandKind.PRESET || kind == null && selected.stream().allMatch(node -> legacyPreset(type, node));
+            if (preset ? presets : custom) continue;
             // Use the same lock and rollback as commands/items. Check the other slot next poll.
-            finishCommand(uuid, change(uuid, suffix, null, null), null);
+            finishCommand(uuid, change(uuid, suffix, null, null, null), null);
             return;
         }
+    }
+
+    private boolean legacyPreset(String type, Node node) {
+        var presets = plugin.getConfig().getConfigurationSection("presets");
+        if (presets == null || !(node instanceof ChatMetaNode<?, ?> tag) || tag.getMetaValue() == null) return false;
+        return presets.getKeys(false).stream().anyMatch(id -> tag.getMetaValue().equals(presets.getString(id + "." + type)));
     }
 
     private Predicate<Node> tagNodes(boolean suffix) {
@@ -48,21 +63,22 @@ public class LuckPermsManager {
         String path = "presets." + rankName.toLowerCase(java.util.Locale.ROOT);
         String suffix = plugin.getConfig().getString(path + ".suffix");
         String prefix = plugin.getConfig().getString(path + ".prefix");
-        var save = suffix != null ? setFormattedSuffix(uuid, suffix)
-                : setFormattedLumiTag(uuid, prefix != null ? prefix : plugin.applyTransformations(rankName));
+        var save = suffix != null || prefix != null
+                ? change(uuid, suffix != null, suffix != null ? suffix : prefix, null, CommandKind.PRESET)
+                : setFormattedLumiTag(uuid, plugin.applyTransformations(rankName));
         finishCommand(uuid, save, onSuccess);
     }
 
     public CompletableFuture<Void> setFormattedLumiTag(UUID uuid, String prefix) {
-        return change(uuid, false, prefix, null);
+        return change(uuid, false, prefix, null, CommandKind.CUSTOM);
     }
 
     public CompletableFuture<Void> setFormattedSuffix(UUID uuid, String suffix) {
-        return change(uuid, true, suffix, null);
+        return change(uuid, true, suffix, null, CommandKind.CUSTOM);
     }
 
     public CompletableFuture<Void> applyItem(UUID uuid, boolean suffix, String text, ItemStack item) {
-        return change(uuid, suffix, text, item);
+        return change(uuid, suffix, text, item, null);
     }
 
     public void removeLumiTag(UUID uuid, Runnable onSuccess) {
@@ -70,7 +86,7 @@ public class LuckPermsManager {
     }
 
     public void removeLumiTag(UUID uuid, String type, Runnable onSuccess) {
-        finishCommand(uuid, change(uuid, type.equals("suffix"), null, null), onSuccess);
+        finishCommand(uuid, change(uuid, type.equals("suffix"), null, null, null), onSuccess);
     }
 
     private void finishCommand(UUID uuid, CompletableFuture<Void> save, Runnable onSuccess) {
@@ -86,7 +102,7 @@ public class LuckPermsManager {
     }
 
     /** All entry points run on the server thread; the lock covers commands and items alike. */
-    private CompletableFuture<Void> change(UUID uuid, boolean suffix, String text, ItemStack sourceItem) {
+    private CompletableFuture<Void> change(UUID uuid, boolean suffix, String text, ItemStack sourceItem, CommandKind kind) {
         if (!pending.add(uuid)) return CompletableFuture.failedFuture(new IllegalStateException("A tag change is already pending"));
         int priority = plugin.getConfig().getInt(suffix ? "suffix-weight" : "prefix-weight", 500);
         String type = suffix ? "suffix" : "prefix";
@@ -102,7 +118,10 @@ public class LuckPermsManager {
                 Bukkit.getScheduler().runTask(plugin, () -> {
                     Throwable error = saveError;
                     if (error == null) {
-                        try { plugin.getTagItemStore().replace(uuid, type, replacement); }
+                        try {
+                            if (kind != null) plugin.getTagItemStore().replaceCommand(uuid, type, kind);
+                            else plugin.getTagItemStore().replace(uuid, type, replacement);
+                        }
                         catch (Exception storeError) { error = storeError; }
                     }
                     if (error == null) {

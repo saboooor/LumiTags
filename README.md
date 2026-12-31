@@ -101,13 +101,19 @@ that same tag type, including through a set command, or unsetting it returns
 the exact item. Command-created tags do not produce items when removed.
 Prefix and suffix ownership are independent.
 
-Command-set tags require the player's configured `permissions.use` permission
-(`lumitags.use` by default) to remain active, including tags set by staff.
-Online players are checked every second. Revoking that permission removes their
-command-set prefix and suffix at the configured LumiTags weights, one slot per
-check. This also handles permission expiry, inherited/contextual changes and
-revocations while offline after the player rejoins. Tags redeemed from items
-remain active without this permission; other LuckPerms priorities are untouched.
+Command-set custom text requires the recipient's `permissions.use` permission.
+Command-set presets require `permissions.presets` independently. This applies
+to staff assignments too. Online players are checked every second, including
+after reconnecting. Losing a permission removes only the affected command tags
+at the configured LumiTags weights, one slot per check. Redeemed items remain
+active without either permission. Other LuckPerms priorities are untouched.
+
+LumiTags records the selection type separately for each prefix and suffix in
+`tag-items.yml`. Changing a preset's formatting or reloading permission names
+keeps that distinction. For older command tags without a recorded type, an
+exact match with the current formatted preset for that slot counts as a preset.
+Other legacy values count as custom text. Reselect a tag to record its type
+explicitly before changing how an older preset looks.
 
 Ownership and returned items are saved in `tag-items.yml` across restarts.
 If the inventory is full or the player is offline, returns wait in a queue.
