@@ -1,6 +1,7 @@
 package org.luminaramc.lumitags.manager;
 
 import net.luckperms.api.LuckPerms;
+import net.luckperms.api.model.data.DataMutateResult;
 import net.luckperms.api.model.user.User;
 import net.luckperms.api.model.user.UserManager;
 import net.luckperms.api.node.Node;
@@ -20,6 +21,7 @@ import java.io.IOException;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -48,6 +50,7 @@ class LuckPermsManagerTest {
         when(plugin.getTagItemStore()).thenReturn(store);
         when(users.loadUser(uuid)).thenReturn(CompletableFuture.completedFuture(user));
         when(user.data().toCollection()).thenReturn(List.of());
+        when(user.data().add(any(Node.class))).thenReturn(DataMutateResult.SUCCESS);
         when(users.saveUser(user)).thenReturn(CompletableFuture.completedFuture(null));
         bukkit = mockStatic(Bukkit.class);
         BukkitScheduler scheduler = mock(BukkitScheduler.class);
@@ -160,6 +163,7 @@ class LuckPermsManagerTest {
         PrefixNode prefix = oldPrefix();
         when(user.data().toCollection()).thenReturn(List.of(prefix));
         manager.enforceCustomTagPermission(player);
+        verify(users, never()).loadUser(uuid);
         verify(users).saveUser(user);
         verify(store).replace(uuid, "prefix", null);
         verify(user.data(), never()).add(any());
@@ -215,7 +219,7 @@ class LuckPermsManagerTest {
         PrefixNode prefix = oldPrefix();
         when(user.data().toCollection()).thenReturn(List.of(prefix));
         manager.enforceCustomTagPermission(player);
-        verify(users, times(1)).loadUser(uuid);
+        verify(users, times(1)).saveUser(user);
         verifyNoInteractions(store);
         save.complete(null);
         applying.join();
@@ -272,6 +276,111 @@ class LuckPermsManagerTest {
                 () -> manager.applyItem(uuid, false, "coffee", new ItemStack(Material.NAME_TAG)).join());
         verify(user.data()).add(old);
         verify(users, times(2)).saveUser(user);
+    }
+
+    @Test void immediateLoadFailureReturnsAFailedRedemptionAndAllowsRetry() {
+        var failure = new IllegalStateException("load rejected");
+        when(users.loadUser(uuid)).thenThrow(failure).thenReturn(CompletableFuture.completedFuture(user));
+        var redemption = assertDoesNotThrow(() -> manager.applyItem(uuid, false, "new", new ItemStack(Material.PAPER)));
+        assertTrue(redemption.isDone());
+        assertSame(failure, assertThrows(CompletionException.class, redemption::join).getCause());
+        verifyNoInteractions(store);
+        manager.setFormattedSuffix(uuid, "next").join();
+    }
+
+    @Test void immediateSaveFailureRestoresOriginalNodeBeforeRetry() {
+        Node old = oldPrefix();
+        when(user.data().toCollection()).thenReturn(List.of(old));
+        var failure = new IllegalStateException("save rejected");
+        when(users.saveUser(user)).thenThrow(failure).thenReturn(CompletableFuture.completedFuture(null));
+        var change = manager.setFormattedLumiTag(uuid, "new");
+        assertTrue(change.isDone());
+        assertSame(failure, assertThrows(CompletionException.class, change::join).getCause());
+        verify(user.data()).add(old);
+        verify(users, times(2)).saveUser(user);
+        verifyNoInteractions(store);
+        manager.setFormattedSuffix(uuid, "next").join();
+    }
+
+    @Test void rejectedNodeDoesNotEraseOldTagOrConsumeItem() {
+        Node old = oldPrefix();
+        when(user.data().toCollection()).thenReturn(List.of(old));
+        when(user.data().add(any())).thenReturn(DataMutateResult.FAIL, DataMutateResult.SUCCESS);
+        var applying = manager.applyItem(uuid, false, "new", new ItemStack(Material.NAME_TAG));
+        assertTrue(applying.isCompletedExceptionally());
+        verify(user.data()).add(old);
+        verifyNoInteractions(store);
+    }
+
+    @Test void immediateRollbackFailurePreservesOriginalErrorAndReleasesLock() {
+        var failure = new IOException("save failed");
+        var rollbackFailure = new IllegalStateException("rollback rejected");
+        when(users.saveUser(user)).thenReturn(CompletableFuture.failedFuture(failure))
+                .thenThrow(rollbackFailure).thenReturn(CompletableFuture.completedFuture(null));
+        var applying = manager.applyItem(uuid, false, "new", new ItemStack(Material.NAME_TAG));
+        assertTrue(applying.isDone());
+        var error = assertThrows(CompletionException.class, applying::join).getCause();
+        assertSame(failure, error);
+        assertArrayEquals(new Throwable[]{rollbackFailure}, error.getSuppressed());
+        verifyNoInteractions(store);
+        manager.setFormattedSuffix(uuid, "next").join();
+    }
+
+    @Test void priorityChangedDuringOfflineLoadDoesNotWriteAStaleTag() {
+        var loading = new CompletableFuture<User>();
+        when(users.loadUser(uuid)).thenReturn(loading);
+        var change = manager.setFormattedLumiTag(uuid, "new");
+        plugin.getConfig().set("prefix-weight", 700);
+        loading.complete(user);
+        assertTrue(change.isCompletedExceptionally());
+        verify(users, never()).saveUser(any());
+        verify(user.data(), never()).clear(any(java.util.function.Predicate.class));
+        verifyNoInteractions(store);
+        manager.setFormattedLumiTag(uuid, "retry").join();
+        prefixNodes.verify(() -> PrefixNode.builder("retry", 700));
+    }
+
+    @Test void priorityChangedDuringSaveRollsBackAndKeepsLockUntilRestoreCompletes() {
+        Node old = oldPrefix();
+        when(user.data().toCollection()).thenReturn(List.of(old));
+        var save = new CompletableFuture<Void>();
+        var rollback = new CompletableFuture<Void>();
+        when(users.saveUser(user)).thenReturn(save, rollback, CompletableFuture.completedFuture(null));
+        var applying = manager.applyItem(uuid, false, "new", new ItemStack(Material.NAME_TAG));
+        plugin.getConfig().set("prefix-weight", 700);
+        save.complete(null);
+        verify(user.data()).add(old);
+        assertFalse(applying.isDone());
+        assertTrue(manager.setFormattedLumiTag(uuid, "overlap").isCompletedExceptionally());
+        verifyNoInteractions(store);
+        rollback.complete(null);
+        assertTrue(applying.isCompletedExceptionally());
+        manager.setFormattedLumiTag(uuid, "retry").join();
+    }
+
+    @Test void asyncLoadAndSaveWaitForServerThreadBeforeMutationAndOwnershipCommit() throws Exception {
+        var tasks = new java.util.ArrayDeque<Runnable>();
+        var scheduler = Bukkit.getScheduler();
+        doAnswer(call -> {
+            tasks.add(call.getArgument(1));
+            return null;
+        }).when(scheduler).runTask(eq(plugin), any(Runnable.class));
+        var loading = new CompletableFuture<User>();
+        var saving = new CompletableFuture<Void>();
+        when(users.loadUser(uuid)).thenReturn(loading);
+        when(users.saveUser(user)).thenReturn(saving);
+        var change = manager.setFormattedSuffix(uuid, "new");
+        loading.complete(user);
+        verify(users, never()).saveUser(any());
+        tasks.remove().run();
+        verify(users).saveUser(user);
+        saving.complete(null);
+        assertFalse(change.isDone());
+        verifyNoInteractions(store);
+        tasks.remove().run();
+        change.join();
+        verify(store).replaceCommand(uuid, "suffix", TagItemStore.CommandKind.CUSTOM);
+        assertTrue(tasks.isEmpty());
     }
 }
 

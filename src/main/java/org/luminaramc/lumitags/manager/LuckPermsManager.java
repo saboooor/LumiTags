@@ -1,5 +1,7 @@
 package org.luminaramc.lumitags.manager;
 
+import net.luckperms.api.model.user.User;
+import net.luckperms.api.model.user.UserManager;
 import net.luckperms.api.node.Node;
 import net.luckperms.api.node.NodeType;
 import net.luckperms.api.node.types.ChatMetaNode;
@@ -11,22 +13,24 @@ import org.bukkit.inventory.ItemStack;
 import org.luminaramc.lumitags.LumiTags;
 import org.luminaramc.lumitags.item.TagItemStore.CommandKind;
 
-import java.util.HashSet;
-import java.util.Set;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.BiConsumer;
 import java.util.function.Predicate;
 
 public class LuckPermsManager {
     private final LumiTags plugin;
-    private final Set<UUID> pending = new HashSet<>();
+    private final Map<UUID, Change> pending = new HashMap<>();
 
     public LuckPermsManager(LumiTags plugin) { this.plugin = plugin; }
 
     /** Runs on the server thread, after Bukkit has refreshed effective permissions. */
     public void enforceCustomTagPermission(Player player) {
         UUID uuid = player.getUniqueId();
-        if (!player.isOnline() || pending.contains(uuid)) return;
+        if (!player.isOnline() || pending.containsKey(uuid)) return;
         boolean custom = player.hasPermission(plugin.getConfig().getString("permissions.use", "lumitags.use"));
         boolean presets = player.hasPermission(plugin.getConfig().getString("permissions.presets", "lumitags.presets"));
         if (custom && presets) return;
@@ -35,7 +39,7 @@ public class LuckPermsManager {
         var nodes = user.data().toCollection();
         for (boolean suffix : new boolean[] {false, true}) {
             String type = suffix ? "suffix" : "prefix";
-            var selected = nodes.stream().filter(tagNodes(suffix)).toList();
+            var selected = nodes.stream().filter(tagNodes(suffix, priority(suffix))).toList();
             if (selected.isEmpty()) continue;
             if (plugin.getTagItemStore().hasActiveItem(uuid, type)) continue;
             CommandKind kind = plugin.getTagItemStore().commandKind(uuid, type);
@@ -53,8 +57,11 @@ public class LuckPermsManager {
         return presets.getKeys(false).stream().anyMatch(id -> tag.getMetaValue().equals(presets.getString(id + "." + type)));
     }
 
-    private Predicate<Node> tagNodes(boolean suffix) {
-        int priority = plugin.getConfig().getInt(suffix ? "suffix-weight" : "prefix-weight", 500);
+    private int priority(boolean suffix) {
+        return plugin.getConfig().getInt(suffix ? "suffix-weight" : "prefix-weight", 500);
+    }
+
+    private Predicate<Node> tagNodes(boolean suffix, int priority) {
         return suffix ? NodeType.SUFFIX.predicate(node -> node.getPriority() == priority)
                 : NodeType.PREFIX.predicate(node -> node.getPriority() == priority);
     }
@@ -103,52 +110,132 @@ public class LuckPermsManager {
 
     /** All entry points run on the server thread; the lock covers commands and items alike. */
     private CompletableFuture<Void> change(UUID uuid, boolean suffix, String text, ItemStack sourceItem, CommandKind kind) {
-        if (!pending.add(uuid)) return CompletableFuture.failedFuture(new IllegalStateException("A tag change is already pending"));
-        int priority = plugin.getConfig().getInt(suffix ? "suffix-weight" : "prefix-weight", 500);
-        String type = suffix ? "suffix" : "prefix";
-        ItemStack replacement = sourceItem == null ? null : sourceItem.clone();
-        if (replacement != null) replacement.setAmount(1);
-        Predicate<Node> matches = tagNodes(suffix);
-        CompletableFuture<Void> result = new CompletableFuture<>();
-        plugin.getLuckPerms().getUserManager().loadUser(uuid).thenCompose(user -> {
-            var oldNodes = user.data().toCollection().stream().filter(matches).toList();
-            user.data().clear(matches);
-            if (text != null) user.data().add(suffix ? SuffixNode.builder(text, priority).build() : PrefixNode.builder(text, priority).build());
-            return plugin.getLuckPerms().getUserManager().saveUser(user).handle((ignored, saveError) -> {
-                Bukkit.getScheduler().runTask(plugin, () -> {
-                    Throwable error = saveError;
-                    if (error == null) {
-                        try {
-                            if (kind != null) plugin.getTagItemStore().replaceCommand(uuid, type, kind);
-                            else plugin.getTagItemStore().replace(uuid, type, replacement);
-                        }
-                        catch (Exception storeError) { error = storeError; }
+        if (pending.containsKey(uuid)) {
+            return CompletableFuture.failedFuture(new IllegalStateException("A tag change is already pending"));
+        }
+        Change change;
+        try {
+            change = new Change(uuid, suffix, text, sourceItem, kind);
+        } catch (RuntimeException error) {
+            return CompletableFuture.failedFuture(error);
+        }
+        pending.put(uuid, change);
+        change.start();
+        return change.result;
+    }
+
+    /** Keep the original nodes until both LuckPerms and the local ownership file have committed. */
+    private final class Change {
+        final UUID uuid;
+        final boolean suffix;
+        final int weight;
+        final Predicate<Node> matches;
+        final Node replacement;
+        final ItemStack item;
+        final CommandKind kind;
+        final UserManager users = plugin.getLuckPerms().getUserManager();
+        final CompletableFuture<Void> result = new CompletableFuture<>();
+        User user;
+        List<Node> previous;
+
+        Change(UUID uuid, boolean suffix, String text, ItemStack source, CommandKind kind) {
+            this.uuid = uuid;
+            this.suffix = suffix;
+            this.kind = kind;
+            weight = priority(suffix);
+            matches = tagNodes(suffix, weight);
+            replacement = text == null ? null : suffix ? SuffixNode.builder(text, weight).build()
+                    : PrefixNode.builder(text, weight).build();
+            item = source == null ? null : source.clone();
+            if (item != null) item.setAmount(1);
+        }
+
+        void start() {
+            try {
+                // In particular, act on a permission revocation before another asynchronous load
+                // can race a permission grant, disconnect or profile change.
+                User cached = users.getUser(uuid);
+                if (cached != null) apply(cached, null);
+                else onServer(users.loadUser(uuid), this::apply);
+            } catch (RuntimeException error) {
+                finish(error);
+            }
+        }
+
+        void apply(User loaded, Throwable error) {
+            if (error != null) {
+                finish(error);
+                return;
+            }
+            try {
+                checkWeight();
+                user = loaded;
+                previous = user.data().toCollection().stream().filter(matches).toList();
+                user.data().clear(matches);
+                if (replacement != null && !user.data().add(replacement).wasSuccessful()) {
+                    throw new IllegalStateException("LuckPerms rejected the new tag");
+                }
+                onServer(users.saveUser(user), this::commit);
+            } catch (RuntimeException failure) {
+                rollback(failure);
+            }
+        }
+
+        void commit(Void ignored, Throwable error) {
+            if (error != null) {
+                rollback(error);
+                return;
+            }
+            try {
+                checkWeight();
+                String type = suffix ? "suffix" : "prefix";
+                if (kind != null) plugin.getTagItemStore().replaceCommand(uuid, type, kind);
+                else plugin.getTagItemStore().replace(uuid, type, item);
+            } catch (Exception failure) {
+                rollback(failure);
+                return;
+            }
+            finish(null);
+        }
+
+        void checkWeight() {
+            if (priority(suffix) != weight) throw new IllegalStateException("Tag weight changed during save");
+        }
+
+        void rollback(Throwable failure) {
+            if (previous == null) {
+                finish(failure);
+                return;
+            }
+            try {
+                user.data().clear(matches);
+                for (Node node : previous) {
+                    if (!user.data().add(node).wasSuccessful()) {
+                        throw new IllegalStateException("LuckPerms rejected the original tag");
                     }
-                    if (error == null) {
-                        pending.remove(uuid);
-                        result.complete(null);
-                    } else {
-                        Throwable failure = error;
-                        user.data().clear(matches);
-                        oldNodes.forEach(node -> user.data().add(node));
-                        plugin.getLuckPerms().getUserManager().saveUser(user).whenComplete((nothing, rollbackError) ->
-                                Bukkit.getScheduler().runTask(plugin, () -> {
-                                    if (rollbackError != null) failure.addSuppressed(rollbackError);
-                                    pending.remove(uuid);
-                                    result.completeExceptionally(failure);
-                                }));
-                    }
-                });
-                return null;
+                }
+                onServer(users.saveUser(user), (ignored, error) -> finishRollback(failure, error));
+            } catch (RuntimeException error) {
+                finishRollback(failure, error);
+            }
+        }
+
+        void finishRollback(Throwable failure, Throwable rollbackError) {
+            if (rollbackError != null && rollbackError != failure) failure.addSuppressed(rollbackError);
+            finish(failure);
+        }
+
+        void finish(Throwable failure) {
+            pending.remove(uuid, this);
+            if (failure == null) result.complete(null);
+            else result.completeExceptionally(failure);
+        }
+
+        <T> void onServer(CompletableFuture<T> future, BiConsumer<T, Throwable> callback) {
+            future.whenComplete((value, error) -> {
+                if (Bukkit.isPrimaryThread()) callback.accept(value, error);
+                else Bukkit.getScheduler().runTask(plugin, () -> callback.accept(value, error));
             });
-        }).exceptionally(error -> {
-            Bukkit.getScheduler().runTask(plugin, () -> {
-                pending.remove(uuid);
-                result.completeExceptionally(error);
-            });
-            return null;
-        });
-        return result;
+        }
     }
 }
-
