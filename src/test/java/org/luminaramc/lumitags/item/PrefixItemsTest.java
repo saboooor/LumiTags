@@ -84,6 +84,27 @@ class PrefixItemsTest {
         verifyNoInteractions(manager, store);
     }
 
+    @Test void mixedCasePresetItemPreservesConfiguredMaterialTextAndSlot() {
+        var config = new org.bukkit.configuration.file.YamlConfiguration();
+        config.set("presets.EveningWave.suffix", "<gold>Wave");
+        config.set("presets.EveningWave.material", "PAPER");
+        when(plugin.getConfig()).thenReturn(config);
+        when(plugin.applyTransformations(anyString())).thenReturn("custom");
+        when(plugin.colorize(anyString())).thenAnswer(call -> call.getArgument(0));
+        var meta = mock(ItemMeta.class, RETURNS_DEEP_STUBS);
+        var materials = new java.util.ArrayList<org.bukkit.Material>();
+        try (var construction = mockConstruction(ItemStack.class, (item, context) -> {
+            materials.add((org.bukkit.Material) context.arguments().getFirst());
+            when(item.getItemMeta()).thenReturn(meta);
+        })) {
+            items.create("eveningWAVE");
+            org.junit.jupiter.api.Assertions.assertEquals(java.util.List.of(org.bukkit.Material.PAPER), materials);
+            verify(construction.constructed().getFirst()).setItemMeta(meta);
+            verify(meta.getPersistentDataContainer()).set(new NamespacedKey(plugin, "prefix"), PersistentDataType.STRING, "<gold>Wave");
+            verify(meta.getPersistentDataContainer()).set(new NamespacedKey(plugin, "tag_type"), PersistentDataType.STRING, "suffix");
+        }
+    }
+
     @Test void stackedRedemptionUsesCurrentCountAndReportsSuccessToReconnectedPlayer() {
         var held = mock(ItemStack.class);
         var remaining = mock(ItemStack.class);

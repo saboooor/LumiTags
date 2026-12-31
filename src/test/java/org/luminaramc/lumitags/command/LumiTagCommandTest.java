@@ -74,4 +74,28 @@ class LumiTagCommandTest {
                     command.onTabComplete(player, null, "lumitags", new String[]{"set", ""}));
         }
     }
+
+    @Test void suggestedMixedCasePresetsStaySelectableAndExemptFromTheBlacklistAfterReload() {
+        var plugin = mock(LumiTags.class);
+        var player = mock(Player.class);
+        var manager = mock(LuckPermsManager.class);
+        var config = new YamlConfiguration();
+        config.set("presets.EveningWave.suffix", "<gold>Wave");
+        config.set("presets.Empty.material", "PAPER");
+        org.luminaramc.lumitags.text.TagBlacklist.generate(config);
+        when(plugin.getConfig()).thenReturn(config);
+        when(plugin.getLuckPermsManager()).thenReturn(manager);
+        when(player.hasPermission("lumitags.presets")).thenReturn(true);
+        var command = new LumiTagCommand(plugin);
+        command.onCommand(player, null, "lumitags", new String[]{"set", "EVENINGWAVE"});
+        verify(manager).setLumiTag(eq(player.getUniqueId()), eq("EVENINGWAVE"), any());
+        assertEquals(java.util.List.of("EveningWave"),
+                command.onTabComplete(player, null, "lumitags", new String[]{"set", "e"}));
+        clearInvocations(manager);
+        config.set("presets.EveningWave", null);
+        org.luminaramc.lumitags.text.TagBlacklist.generate(config);
+        command.onCommand(player, null, "lumitags", new String[]{"set", "EveningWave"});
+        verifyNoInteractions(manager);
+        assertTrue(command.onTabComplete(player, null, "lumitags", new String[]{"set", "e"}).isEmpty());
+    }
 }

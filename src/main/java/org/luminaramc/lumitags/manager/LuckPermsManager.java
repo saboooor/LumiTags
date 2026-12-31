@@ -12,6 +12,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.luminaramc.lumitags.LumiTags;
 import org.luminaramc.lumitags.item.TagItemStore.CommandKind;
+import org.luminaramc.lumitags.text.TagPreset;
 
 import java.util.HashMap;
 import java.util.List;
@@ -51,7 +52,7 @@ public class LuckPermsManager {
             if (selected.isEmpty()) continue;
             if (plugin.getTagItemStore().hasActiveItem(uuid, type)) continue;
             CommandKind kind = plugin.getTagItemStore().commandKind(uuid, type);
-            boolean preset = kind == CommandKind.PRESET || kind == null && selected.stream().allMatch(node -> legacyPreset(type, node));
+            boolean preset = kind == CommandKind.PRESET || kind == null && selected.stream().allMatch(node -> legacyPreset(suffix, node));
             if (preset ? presets : custom) continue;
             // Use the same lock and rollback as commands/items. Check the other slot next poll.
             finishCommand(uuid, change(uuid, suffix, null, null, null), null);
@@ -59,10 +60,10 @@ public class LuckPermsManager {
         }
     }
 
-    private boolean legacyPreset(String type, Node node) {
-        var presets = plugin.getConfig().getConfigurationSection("presets");
-        if (presets == null || !(node instanceof ChatMetaNode<?, ?> tag) || tag.getMetaValue() == null) return false;
-        return presets.getKeys(false).stream().anyMatch(id -> tag.getMetaValue().equals(presets.getString(id + "." + type)));
+    private boolean legacyPreset(boolean suffix, Node node) {
+        if (!(node instanceof ChatMetaNode<?, ?> tag)) return false;
+        return TagPreset.all(plugin.getConfig()).anyMatch(preset ->
+                preset.suffix() == suffix && preset.text().equals(tag.getMetaValue()));
     }
 
     private int priority(boolean suffix) {
@@ -75,11 +76,9 @@ public class LuckPermsManager {
     }
 
     public void setLumiTag(UUID uuid, String rankName, Runnable onSuccess) {
-        String path = "presets." + rankName.toLowerCase(java.util.Locale.ROOT);
-        String suffix = plugin.getConfig().getString(path + ".suffix");
-        String prefix = plugin.getConfig().getString(path + ".prefix");
-        var save = suffix != null || prefix != null
-                ? change(uuid, suffix != null, suffix != null ? suffix : prefix, null, CommandKind.PRESET)
+        var preset = TagPreset.find(plugin.getConfig(), rankName);
+        var save = preset != null
+                ? change(uuid, preset.suffix(), preset.text(), null, CommandKind.PRESET)
                 : setFormattedLumiTag(uuid, plugin.applyTransformations(rankName));
         finishCommand(uuid, save, onSuccess);
     }

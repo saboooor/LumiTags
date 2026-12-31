@@ -56,7 +56,9 @@ lumitags give Steve wave
 Preset IDs tab-complete for `/lumitags give <player> <preset>`,
 `/lumitags set <preset>`, and `/lumitags <player> <preset>`, filtered by
 the permissions for each command. They are configured under `presets` in
-`config.yml`. Set commands apply a preset’s formatting and prefix/suffix type;
+`config.yml`. Lookup ignores case and prefers an exact ID when several match.
+Entries need a nonblank text prefix or suffix. A suffix takes precedence if
+both are configured. Set commands apply a preset’s formatting and type;
 inputs that do not match a preset remain custom text.
 All 26 rewards from the prototype are included, with their original formatting.
 The 13 text rewards are prefixes; the 13 emoji/symbol rewards are suffixes.

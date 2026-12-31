@@ -117,6 +117,15 @@ class LuckPermsManagerTest {
         verify(store).replace(uuid, "prefix", null);
     }
 
+    @Test void mixedCasePresetUsesConfiguredSuffixFormattingAndWeight() throws Exception {
+        plugin.getConfig().set("presets.EveningWave.suffix", "<gold>Wave");
+        plugin.getConfig().set("suffix-weight", 900);
+        manager.setLumiTag(uuid, "eveningwave", null);
+        suffixNodes.verify(() -> net.luckperms.api.node.types.SuffixNode.builder("<gold>Wave", 900));
+        verify(store).replaceCommand(uuid, "suffix", TagItemStore.CommandKind.PRESET);
+        verify(plugin, never()).applyTransformations(anyString());
+    }
+
     @Test void offlineSelectionUsesReloadedPresetPermissionEvenAfterAFormattingChange(
             @org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) {
         when(plugin.getDataFolder()).thenReturn(directory.toFile());

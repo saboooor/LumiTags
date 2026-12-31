@@ -8,6 +8,7 @@ import org.bukkit.command.CommandSender;
 import org.bukkit.command.TabCompleter;
 import org.bukkit.entity.Player;
 import org.luminaramc.lumitags.LumiTags;
+import org.luminaramc.lumitags.text.TagPreset;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -266,9 +267,7 @@ public class LumiTagCommand implements CommandExecutor, TabCompleter {
     }
 
     private boolean isPreset(String input) {
-        String path = "presets." + input.toLowerCase(Locale.ROOT);
-        return plugin.getConfig().getString(path + ".prefix") != null
-                || plugin.getConfig().getString(path + ".suffix") != null;
+        return TagPreset.find(plugin.getConfig(), input) != null;
     }
 
     private boolean isUnset(String value) {
@@ -286,10 +285,8 @@ public class LumiTagCommand implements CommandExecutor, TabCompleter {
     }
 
     private void addPresetCompletions(List<String> completions, String input) {
-        var presets = plugin.getConfig().getConfigurationSection("presets");
-        if (presets == null) return;
         String partial = input.toLowerCase(Locale.ROOT);
-        presets.getKeys(false).stream()
+        TagPreset.all(plugin.getConfig()).map(TagPreset::id)
                 .filter(preset -> preset.toLowerCase(Locale.ROOT).startsWith(partial))
                 .sorted(String.CASE_INSENSITIVE_ORDER)
                 .forEach(completions::add);

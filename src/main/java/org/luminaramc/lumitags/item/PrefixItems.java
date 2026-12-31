@@ -12,9 +12,9 @@ import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.persistence.PersistentDataType;
 import org.luminaramc.lumitags.LumiTags;
+import org.luminaramc.lumitags.text.TagPreset;
 
 import java.util.List;
-import java.util.Locale;
 
 public final class PrefixItems implements Listener {
     private final java.util.Set<java.util.UUID> pending = new java.util.HashSet<>();
@@ -31,17 +31,13 @@ public final class PrefixItems implements Listener {
     }
 
     public ItemStack create(String input) {
-        String id = input.toLowerCase(Locale.ROOT);
-        String suffixPreset = plugin.getConfig().getString("presets." + id + ".suffix");
-        boolean suffix = suffixPreset != null;
-        String type = suffix ? "suffix" : "prefix";
-        String preset = suffix ? suffixPreset : plugin.getConfig().getString("presets." + id + ".prefix");
-        String formatted = preset != null ? preset : plugin.applyTransformations(input);
+        var preset = TagPreset.find(plugin.getConfig(), input);
+        String type = preset != null && preset.suffix() ? "suffix" : "prefix";
+        String formatted = preset != null ? preset.text() : plugin.applyTransformations(input);
         // Legacy text is kept for existing custom prefixes; presets use MiniMessage.
         Component display = preset != null || formatted.contains("<")
                 ? miniMessage.deserialize(formatted) : legacy.deserialize(plugin.colorize(formatted));
-        Material material = preset == null ? Material.NAME_TAG
-                : Material.matchMaterial(plugin.getConfig().getString("presets." + id + ".material", "NAME_TAG"));
+        Material material = preset == null ? Material.NAME_TAG : Material.matchMaterial(preset.material());
         ItemStack item = new ItemStack(material == null || !material.isItem() || material.isAir() ? Material.NAME_TAG : material);
         var meta = item.getItemMeta();
         meta.displayName(display);
@@ -74,10 +70,7 @@ public final class PrefixItems implements Listener {
         boolean suffix = "suffix".equals(storedType);
         // Recognize emoji items issued before item types were introduced.
         if (storedType == null) {
-            var presets = plugin.getConfig().getConfigurationSection("presets");
-            if (presets != null) for (String id : presets.getKeys(false)) {
-                if (prefix.equals(presets.getString(id + ".suffix"))) suffix = true;
-            }
+            suffix = TagPreset.all(plugin.getConfig()).anyMatch(preset -> preset.suffix() && preset.text().equals(prefix));
         }
         String type = suffix ? "suffix" : "prefix";
         event.setCancelled(true);
