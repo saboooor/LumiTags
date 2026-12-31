@@ -101,7 +101,8 @@ Staff can use `/lumitags <player> unset [prefix|suffix]` with the moderator
 permission. Staff set (`/lumitags <player> <text or preset>`) and unset commands
 also accept offline players whose names are cached by the server. Use their exact
 name. Changes are saved through LuckPerms; returned items wait until the next
-join or `/lumitags claim`. Configured console hooks still run immediately with
+join or `/lumitags claim`. A pending edit or a failed save reports back to the
+staff sender. Configured console hooks run after a successful save with
 the target's name, so hooks that require an online player may not work offline.
 Player-name tab suggestions and `/lumitags give` still use online players.
 

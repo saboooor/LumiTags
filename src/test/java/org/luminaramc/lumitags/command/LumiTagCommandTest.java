@@ -24,19 +24,19 @@ class LumiTagCommandTest {
         when(target.getName()).thenReturn("Steve");
         var manager = mock(LuckPermsManager.class);
         when(plugin.getLuckPermsManager()).thenReturn(manager);
-        doAnswer(call -> { ((Runnable) call.getArgument(2)).run(); return null; })
-                .when(manager).setLumiTag(eq(uuid), anyString(), any());
-        doAnswer(call -> { ((Runnable) call.getArgument(2)).run(); return null; })
-                .when(manager).removeLumiTag(eq(uuid), anyString(), any());
+        doAnswer(call -> { ((Runnable) call.getArgument(3)).run(); return null; })
+                .when(manager).setLumiTag(eq(uuid), anyString(), eq(sender), any());
+        doAnswer(call -> { ((Runnable) call.getArgument(3)).run(); return null; })
+                .when(manager).removeLumiTag(eq(uuid), anyString(), eq(sender), any());
         try (var bukkit = mockStatic(org.bukkit.Bukkit.class)) {
             bukkit.when(() -> org.bukkit.Bukkit.getOfflinePlayerIfCached("Steve")).thenReturn(target);
             var command = new LumiTagCommand(plugin);
             command.onCommand(sender, null, "lumitags", new String[]{"Steve", "custom"});
-            verify(manager).setLumiTag(eq(uuid), eq("custom"), any());
+            verify(manager).setLumiTag(eq(uuid), eq("custom"), eq(sender), any());
             command.onCommand(sender, null, "lumitags", new String[]{"Steve", "unset"});
-            verify(manager).removeLumiTag(eq(uuid), eq("prefix"), any());
+            verify(manager).removeLumiTag(eq(uuid), eq("prefix"), eq(sender), any());
             command.onCommand(sender, null, "lumitags", new String[]{"Steve", "unset", "suffix"});
-            verify(manager).removeLumiTag(eq(uuid), eq("suffix"), any());
+            verify(manager).removeLumiTag(eq(uuid), eq("suffix"), eq(sender), any());
             bukkit.verify(() -> org.bukkit.Bukkit.dispatchCommand(null, "changed Steve custom"));
             bukkit.verify(() -> org.bukkit.Bukkit.dispatchCommand(null, "removed Steve"), times(2));
             clearInvocations(manager);

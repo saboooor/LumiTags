@@ -40,7 +40,7 @@ class LuckPermsManagerTest {
     @BeforeEach void setup() {
         plugin = mock(LumiTags.class);
         when(plugin.getConfig()).thenReturn(new YamlConfiguration());
-        when(plugin.getLogger()).thenReturn(java.util.logging.Logger.getAnonymousLogger());
+        when(plugin.getLogger()).thenReturn(mock(java.util.logging.Logger.class));
         LuckPerms luckPerms = mock(LuckPerms.class);
         users = mock(UserManager.class);
         user = mock(User.class, RETURNS_DEEP_STUBS);
@@ -441,6 +441,43 @@ class LuckPermsManagerTest {
         verify(user.data()).add(old);
         verify(users, times(2)).saveUser(user);
         verifyNoInteractions(store);
+    }
+
+    @Test void staffReceiveOfflineSaveAndBusyErrorsWithoutRunningSuccessHooks() {
+        var sender = mock(org.bukkit.command.CommandSender.class);
+        when(sender.hasPermission("group.moderator")).thenReturn(true);
+        var offline = mock(org.bukkit.OfflinePlayer.class);
+        when(offline.getUniqueId()).thenReturn(uuid);
+        when(offline.getName()).thenReturn("Steve");
+        bukkit.when(() -> Bukkit.getOfflinePlayerIfCached("Steve")).thenReturn(offline);
+        plugin.getConfig().set("commands.on-set", List.of("changed %player% %rank%"));
+        plugin.getConfig().set("commands.on-off", List.of("removed %player%"));
+        var loading = new CompletableFuture<User>();
+        when(users.loadUser(uuid)).thenReturn(loading);
+        var command = new org.luminaramc.lumitags.command.LumiTagCommand(plugin);
+        command.onCommand(sender, null, "lumitags", new String[]{"Steve", "custom"});
+        command.onCommand(sender, null, "lumitags", new String[]{"Steve", "unset"});
+        verify(sender).sendMessage("Another tag change is in progress. Please try again.");
+        loading.completeExceptionally(new IOException("load failed"));
+        verify(sender).sendMessage("Could not change that player's tag. Please try again.");
+        bukkit.verify(() -> Bukkit.dispatchCommand(any(), anyString()), never());
+        verifyNoInteractions(store);
+    }
+
+    @Test void successfulOfflineChangeUsesRequestedNameWhenProfileNameIsUnavailable() {
+        var sender = mock(org.bukkit.command.CommandSender.class);
+        when(sender.hasPermission("group.moderator")).thenReturn(true);
+        var offline = mock(org.bukkit.OfflinePlayer.class);
+        when(offline.getUniqueId()).thenReturn(uuid);
+        bukkit.when(() -> Bukkit.getOfflinePlayerIfCached("Steve")).thenReturn(offline);
+        when(plugin.applyTransformations("custom")).thenReturn("custom");
+        plugin.getConfig().set("commands.on-set", List.of("changed %player% %rank%"));
+        plugin.getConfig().set("commands.on-off", List.of("removed %player%"));
+        var command = new org.luminaramc.lumitags.command.LumiTagCommand(plugin);
+        command.onCommand(sender, null, "lumitags", new String[]{"Steve", "custom"});
+        command.onCommand(sender, null, "lumitags", new String[]{"Steve", "unset"});
+        bukkit.verify(() -> Bukkit.dispatchCommand(null, "changed Steve custom"));
+        bukkit.verify(() -> Bukkit.dispatchCommand(null, "removed Steve"));
     }
 }
 

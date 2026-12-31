@@ -100,7 +100,7 @@ public class LumiTagCommand implements CommandExecutor, TabCompleter {
             }
             plugin.getLuckPermsManager().removeLumiTag(player.getUniqueId(), type, () -> {
                 player.sendMessage("Your " + type + " has been removed. Any applied item has been returned.");
-                runConsoleCommands(false, player, "");
+                runConsoleCommands(false, player.getName(), "");
             });
             return true;
         }
@@ -131,7 +131,7 @@ public class LumiTagCommand implements CommandExecutor, TabCompleter {
             if (rejectBlockedCustomText(sender, rankName)) return true;
             plugin.getLuckPermsManager().setLumiTag(player.getUniqueId(), rankName, () -> {
                 player.sendMessage(plugin.colorize(plugin.getConfig().getString("messages.rank-changed-self")));
-                runConsoleCommands(true, player, rankName);
+                runConsoleCommands(true, player.getName(), rankName);
             });
             return true;
         }
@@ -156,8 +156,8 @@ public class LumiTagCommand implements CommandExecutor, TabCompleter {
             return true;
         }
 
-        // Capture the resolved profile for callbacks, including when the player is offline.
-        final OfflinePlayer resolvedTarget = target;
+        // Cached profiles may have a UUID but no name. Capture the accepted name before saving.
+        String targetName = java.util.Objects.requireNonNullElse(target.getName(), args[0]);
         // Handle unset for target player
         if (isUnset(args[1])) {
             String type = args.length == 2 ? "prefix" : args[2].toLowerCase(Locale.ROOT);
@@ -165,11 +165,11 @@ public class LumiTagCommand implements CommandExecutor, TabCompleter {
                 sender.sendMessage("Usage: /lumitags <player> unset [prefix|suffix]");
                 return true;
             }
-            plugin.getLuckPermsManager().removeLumiTag(resolvedTarget.getUniqueId(), type, () -> {
+            plugin.getLuckPermsManager().removeLumiTag(target.getUniqueId(), type, sender, () -> {
                 String removedOther = plugin.getConfig().getString("messages.rank-removed-other", "&cRanknick removed for %player%.")
-                        .replace("%player%", resolvedTarget.getName());
+                        .replace("%player%", targetName);
                 sender.sendMessage(plugin.colorize(removedOther));
-                runConsoleCommands(false, resolvedTarget, "");
+                runConsoleCommands(false, targetName, "");
             });
             return true;
         }
@@ -181,11 +181,11 @@ public class LumiTagCommand implements CommandExecutor, TabCompleter {
             return true;
         }
         if (rejectBlockedCustomText(sender, rankName)) return true;
-        plugin.getLuckPermsManager().setLumiTag(resolvedTarget.getUniqueId(), rankName, () -> {
+        plugin.getLuckPermsManager().setLumiTag(target.getUniqueId(), rankName, sender, () -> {
             String changedOther = plugin.getConfig().getString("messages.rank-changed-other", "&a%player%'s Rank successfully changed!")
-                    .replace("%player%", resolvedTarget.getName());
+                    .replace("%player%", targetName);
             sender.sendMessage(plugin.colorize(changedOther));
-            runConsoleCommands(true, resolvedTarget, rankName);
+            runConsoleCommands(true, targetName, rankName);
         });
 
         return true;
@@ -312,11 +312,11 @@ public class LumiTagCommand implements CommandExecutor, TabCompleter {
         return sb.toString();
     }
 
-    private void runConsoleCommands(boolean isSet, OfflinePlayer player, String rank) {
+    private void runConsoleCommands(boolean isSet, String playerName, String rank) {
         String listKey = isSet ? "commands.on-set" : "commands.on-off";
         List<String> cmdList = plugin.getConfig().getStringList(listKey);
         for (String cmd : cmdList) {
-            String formattedCmd = cmd.replace("%player%", player.getName())
+            String formattedCmd = cmd.replace("%player%", playerName)
                                      .replace("%rank%", rank != null ? rank : "");
             Bukkit.dispatchCommand(Bukkit.getConsoleSender(), formattedCmd);
         }

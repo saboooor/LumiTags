@@ -8,6 +8,7 @@ import net.luckperms.api.node.types.ChatMetaNode;
 import net.luckperms.api.node.types.PrefixNode;
 import net.luckperms.api.node.types.SuffixNode;
 import org.bukkit.Bukkit;
+import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.luminaramc.lumitags.LumiTags;
@@ -55,7 +56,7 @@ public class LuckPermsManager {
             boolean preset = kind == CommandKind.PRESET || kind == null && selected.stream().allMatch(node -> legacyPreset(suffix, node));
             if (preset ? presets : custom) continue;
             // Use the same lock and rollback as commands/items. Check the other slot next poll.
-            finishCommand(uuid, change(uuid, suffix, null, null, null), null);
+            finishCommand(uuid, change(uuid, suffix, null, null, null), null, null);
             return;
         }
     }
@@ -76,11 +77,15 @@ public class LuckPermsManager {
     }
 
     public void setLumiTag(UUID uuid, String rankName, Runnable onSuccess) {
+        setLumiTag(uuid, rankName, null, onSuccess);
+    }
+
+    public void setLumiTag(UUID uuid, String rankName, CommandSender sender, Runnable onSuccess) {
         var preset = TagPreset.find(plugin.getConfig(), rankName);
         var save = preset != null
                 ? change(uuid, preset.suffix(), preset.text(), null, CommandKind.PRESET)
                 : setFormattedLumiTag(uuid, plugin.applyTransformations(rankName));
-        finishCommand(uuid, save, onSuccess);
+        finishCommand(uuid, save, sender, onSuccess);
     }
 
     public CompletableFuture<Void> setFormattedLumiTag(UUID uuid, String prefix) {
@@ -100,26 +105,40 @@ public class LuckPermsManager {
     }
 
     public void removeLumiTag(UUID uuid, String type, Runnable onSuccess) {
-        finishCommand(uuid, change(uuid, type.equals("suffix"), null, null, null), onSuccess);
+        removeLumiTag(uuid, type, null, onSuccess);
     }
 
-    private void finishCommand(UUID uuid, CompletableFuture<Void> save, Runnable onSuccess) {
+    public void removeLumiTag(UUID uuid, String type, CommandSender sender, Runnable onSuccess) {
+        finishCommand(uuid, change(uuid, type.equals("suffix"), null, null, null), sender, onSuccess);
+    }
+
+    private void finishCommand(UUID uuid, CompletableFuture<Void> save, CommandSender sender, Runnable onSuccess) {
         save.whenComplete((ignored, error) -> {
             if (error == null) {
                 if (onSuccess != null) onSuccess.run();
             } else if (!stopping) {
-                plugin.getLogger().log(java.util.logging.Level.SEVERE, "Could not change LumiTag for " + uuid, error);
-                var player = Bukkit.getPlayer(uuid);
-                if (player != null) player.sendMessage("Could not change your tag. Please try again.");
+                var recipient = sender != null ? sender : Bukkit.getPlayer(uuid);
+                if (error instanceof BusyException) {
+                    if (recipient != null) recipient.sendMessage("Another tag change is in progress. Please try again.");
+                } else {
+                    plugin.getLogger().log(java.util.logging.Level.SEVERE, "Could not change LumiTag for " + uuid, error);
+                    if (recipient != null) recipient.sendMessage(sender == null
+                            ? "Could not change your tag. Please try again."
+                            : "Could not change that player's tag. Please try again.");
+                }
             }
         });
+    }
+
+    private static final class BusyException extends IllegalStateException {
+        BusyException() { super("A tag change is already pending"); }
     }
 
     /** All entry points run on the server thread; the lock covers commands and items alike. */
     private CompletableFuture<Void> change(UUID uuid, boolean suffix, String text, ItemStack sourceItem, CommandKind kind) {
         if (stopping) return CompletableFuture.failedFuture(new CancellationException("LumiTags disabled"));
         if (pending.containsKey(uuid)) {
-            return CompletableFuture.failedFuture(new IllegalStateException("A tag change is already pending"));
+            return CompletableFuture.failedFuture(new BusyException());
         }
         Change change;
         try {
